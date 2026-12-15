@@ -65,7 +65,8 @@ describe "Azure Stemcell", stemcell_image: true do
     exclude_on_openstack: true,
     exclude_on_softlayer: true
   } do
-    describe "Hyper-V KVP daemon" do
+    # linux-cloud-tools-generic, which ships the daemon, only exists for amd64.
+    describe "Hyper-V KVP daemon", exclude_on_arm64: true do
       describe command("which hv_kvp_daemon") do
         its(:exit_status) { should eq 0 }
       end

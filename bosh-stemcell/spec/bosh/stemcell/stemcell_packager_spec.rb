@@ -181,6 +181,18 @@ describe Bosh::Stemcell::StemcellPackager do
           expect(actual_manifest["cloud_properties"]["architecture"]).to eq("arm64")
         end
       end
+
+      context "on Azure" do
+        let(:infrastructure) { Bosh::Stemcell::Infrastructure.for("azure") }
+
+        it "doesn't advertise hibernation in the packaged manifest" do
+          tarball = packager.package(infrastructure.default_disk_format)
+
+          contents, _, status = Open3.capture3("tar", "xOf", tarball, "stemcell.MF")
+          expect(status).to be_success
+          expect(YAML.safe_load(contents)["cloud_properties"]).not_to have_key("hibernation")
+        end
+      end
     end
 
     context "when the definition has an unsupported architecture" do

@@ -266,5 +266,17 @@ module Bosh::Stemcell
         "security_type" => "TrustedLaunchSupported"
       })
     end
+
+    describe "#additional_cloud_properties_for" do
+      it "keeps every property for amd64" do
+        expect(subject.additional_cloud_properties_for("amd64")).to eq(subject.additional_cloud_properties)
+      end
+
+      # No Arm64 VM size supports hibernation.
+      it "doesn't advertise hibernation for arm64" do
+        expect(subject.additional_cloud_properties_for("arm64"))
+          .to eq(subject.additional_cloud_properties.except("hibernation"))
+      end
+    end
   end
 end

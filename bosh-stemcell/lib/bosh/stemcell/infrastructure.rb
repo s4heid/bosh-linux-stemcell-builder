@@ -48,6 +48,12 @@ module Bosh::Stemcell
         {}
       end
 
+      # The additional cloud properties for a stemcell of the given BOSH/Debian architecture.
+      # Override where a property only applies to some architectures.
+      def additional_cloud_properties_for(_architecture)
+        additional_cloud_properties
+      end
+
       # Maps the BOSH/Debian architecture to the value recorded as
       # cloud_properties.architecture in stemcell.MF, which CPIs consume unchanged.
       # Raises for an unmapped architecture; override where a CPI expects another spelling.
@@ -257,6 +263,13 @@ module Bosh::Stemcell
           "disk_controller_types" => ["scsi", "nvme"],
           "security_type" => "TrustedLaunchSupported"
         }
+      end
+
+      # No Arm64 VM size supports hibernation, so Arm64 images don't advertise it.
+      def additional_cloud_properties_for(architecture)
+        properties = additional_cloud_properties
+        properties.delete("hibernation") if architecture == "arm64"
+        properties
       end
     end
   end

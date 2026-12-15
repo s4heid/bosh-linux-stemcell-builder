@@ -65,13 +65,18 @@ describe "Ubuntu 26.04 stemcell image", stemcell_image: true do
   end
 
   context "installed by image_install_grub" do
+    # Azure Arm64 VMs expose a PL011 UART (ttyAMA0), and earlyprintk is x86-only.
+    azure_arm64 = ENV["STEMCELL_INFRASTRUCTURE"] == "azure" && !Bosh::Stemcell::Arch.x86_64?
+    console = azure_arm64 ? " console=ttyAMA0,115200n8" : " console=ttyS0,115200n8"
+    early_console = azure_arm64 ? " earlycon rootdelay=300" : " earlyprintk=ttyS0 rootdelay=300"
+
     describe file("/boot/efi/EFI/grub/grub.cfg") do
       it { should be_file }
       its(:content) { should match 'set default="0"' }
       its(:content) { should match " selinux=0" }
       its(:content) { should match " cgroup_enable=memory swapaccount=1" }
-      its(:content) { should match " console=ttyS0,115200n8" }
-      its(:content) { should match " earlyprintk=ttyS0 rootdelay=300" }
+      its(:content) { should match console }
+      its(:content) { should match early_console }
       its(:content) { should match " apparmor=1 security=apparmor" }
 
       it("should set the grub menu password (stig: V-38585)") { expect(subject.content).to match(/password_pbkdf2 vcap/) }

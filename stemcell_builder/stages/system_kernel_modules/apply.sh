@@ -44,11 +44,17 @@ if [ "${stemcell_operating_system_variant}" == "fips" ]; then
   fi
 fi
 
-# Delete kernel modules that stemcells don't need, as listed in <kernel package>.csv
-modules_csv=$stage_dir/$kernel_package.csv
+# Delete kernel modules that stemcells don't need, as listed in <kernel package>.csv (amd64) or
+# <kernel package>-<arch>.csv: other architectures ship a different set of modules.
+arch=$(stemcell_target_arch)
+csv_name=$kernel_package
+if [ "$arch" != "amd64" ]; then
+  csv_name=$kernel_package-$arch
+fi
+modules_csv=$stage_dir/$csv_name.csv
 if [ ! -f "$modules_csv" ]; then
-  echo "ERROR: no kernel module list for $kernel_package." \
-    "Create stemcell_builder/stages/system_kernel_modules/$kernel_package.csv (see linux-generic.csv)." >&2
+  echo "ERROR: no kernel module list for $kernel_package on $arch." \
+    "Create stemcell_builder/stages/system_kernel_modules/$csv_name.csv (see linux-generic.csv)." >&2
   exit 1
 fi
 shopt -s nullglob
