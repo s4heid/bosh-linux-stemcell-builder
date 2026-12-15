@@ -6,7 +6,8 @@
 #
 #   1. Builds the four blobstore CLIs for linux/arm64 at the versions this checkout pins (upstream
 #      publishes no arm64 builds yet) and points the blobstore_clis stage at them (untracked files).
-#   2. Downloads the published ubuntu-resolute arm64 OS image and checks it against the metalink.
+#   2. Downloads the published ubuntu-resolute arm64 OS image and checks it against this checkout's
+#      metalink or, once upstream has published a newer image, against upstream's current metalink.
 #   3. Runs rake stemcell:build[azure,hyperv,ubuntu,resolute,...,arm64] in the arm64 builder image.
 #      Rake packages the stemcell before it runs the stemcell specs, so the spec failures expected
 #      for this prototype don't stop the script.
@@ -68,15 +69,24 @@ while read -r type _ binary cli_version _; do
 done <"$clis/clis.txt"
 
 echo "==> Fetching the ubuntu-resolute arm64 OS image"
-meta4=$repo/image-metalinks/ubuntu-resolute/ubuntu-resolute-arm64.meta4
-url=$(sed -n '/<file name="ubuntu-resolute.tgz">/,/<\/file>/s:.*<url>\(.*\)</url>.*:\1:p' "$meta4" | head -n 1)
-sha=$(sed -n '/<file name="ubuntu-resolute.tgz">/,/<\/file>/s:.*<hash type="sha-256">\(.*\)</hash>.*:\1:p' "$meta4" | head -n 1)
-if ! echo "$sha  $os_image" | sha256sum --check --status 2>/dev/null; then
-  curl --fail --location --retry 3 --output "$os_image" "$url"
-  # Each OS image build overwrites the bucket object, so an outdated checkout fails this check.
-  echo "$sha  $os_image" | sha256sum --check --status ||
-    die "$os_image doesn't match $meta4. Update this checkout to the current OS image metalink."
+meta4=image-metalinks/ubuntu-resolute/ubuntu-resolute-arm64.meta4
+meta4_value() { sed -n "/<file name=\"ubuntu-resolute.tgz\">/,/<\/file>/s:.*<$1>\([^<]*\)<.*:\1:p" | head -n 1; }
+os_image_sha() { if [ -f "$os_image" ]; then sha256sum "$os_image" | cut -d' ' -f1; fi; }
+metalink=$(cat "$repo/$meta4")
+if [ "$(os_image_sha)" != "$(meta4_value 'hash type="sha-256"' <<<"$metalink")" ]; then
+  # The bucket keeps only the newest OS image, so once upstream publishes another one, this
+  # checkout's metalink pins an image that no longer exists. Use the one upstream pins now.
+  metalink=$(curl --fail --silent --show-error --location \
+    "https://raw.githubusercontent.com/cloudfoundry/bosh-linux-stemcell-builder/ubuntu-resolute/$meta4") ||
+    die "can't fetch upstream's $meta4."
+  sha=$(meta4_value 'hash type="sha-256"' <<<"$metalink")
+  if [ "$(os_image_sha)" != "$sha" ]; then
+    curl --fail --location --retry 3 --output "$os_image" "$(meta4_value url <<<"$metalink")"
+    [ "$(os_image_sha)" = "$sha" ] || die "$os_image doesn't match upstream's $meta4." \
+      "If upstream has just published a new OS image, try again in a few minutes."
+  fi
 fi
+echo "    OS image version $(meta4_value version <<<"$metalink"): $os_image"
 
 echo "==> Building the stemcell (log: $log_file)"
 rm -f "$tarball"
