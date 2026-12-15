@@ -6,9 +6,11 @@
 #
 #   1. Builds the four blobstore CLIs for linux/arm64 at the versions this checkout pins (upstream
 #      publishes no arm64 builds yet) and points the blobstore_clis stage at them (untracked files).
-#   2. Downloads the published ubuntu-resolute arm64 OS image and checks it against this checkout's
+#   2. Builds the BPM tarball for linux/arm64 (bpm-release publishes amd64 only) into the bosh_bpm
+#      stage's assets and adds its checksum to bpm.sha256, as the stage requires of a local tarball.
+#   3. Downloads the published ubuntu-resolute arm64 OS image and checks it against this checkout's
 #      metalink or, once upstream has published a newer image, against upstream's current metalink.
-#   3. Runs rake stemcell:build[azure,hyperv,ubuntu,resolute,...,arm64] in the arm64 builder image.
+#   4. Runs rake stemcell:build[azure,hyperv,ubuntu,resolute,...,arm64] in the arm64 builder image.
 #      Rake packages the stemcell before it runs the stemcell specs, so the spec failures expected
 #      for this prototype don't stop the script.
 #
@@ -28,6 +30,7 @@ os_image=$repo/tmp/ubuntu-resolute-arm64-os-image.tgz
 log_file=$repo/tmp/build-azure-hyperv-ubuntu-resolute-arm64.log
 clis=$repo/tmp/arm64-blobstore-clis
 assets=$repo/stemcell_builder/stages/blobstore_clis/assets
+bpm_assets=$repo/stemcell_builder/stages/bosh_bpm/assets
 
 die() {
   echo "ERROR: $*" >&2
@@ -68,6 +71,49 @@ while read -r type _ binary cli_version _; do
   echo "$cli_version" >"$assets/bosh-blobstore-$type.linux-arm64.version"
 done <"$clis/clis.txt"
 
+echo "==> Building BPM for linux/arm64"
+bpm_version=$(cat "$bpm_assets/bpm-version")
+bpm_tarball=bpm-$bpm_version-linux-arm64.tar.gz
+# Build bpm and its symlink watcher as bpm-release's packaging does, take runc and tini from their
+# upstream arm64 releases at the versions bpm-release pins, and check the tarball with its
+# check-system-install-tarball. A tarball from an earlier run is reused.
+if [ ! -s "$bpm_assets/$bpm_tarball" ]; then
+  docker run --rm -i --user 1000:1000 -e GOTOOLCHAIN=auto -e "bpm_version=$bpm_version" \
+    -e "bpm_tarball=$bpm_tarball" -v "$bpm_assets:/out" "$image" bash -euo pipefail -s <<'BPM'
+git clone --quiet --depth 1 --branch "v$bpm_version" https://github.com/cloudfoundry/bpm-release.git /tmp/bpm-release
+cd /tmp/bpm-release
+root=$(mktemp -d)
+bin=$root/usr/libexec/bpm/bin
+mkdir -p "$bin" "$root/usr/bin" "$root/usr/lib/systemd/system"
+(cd src/bpm && export CGO_ENABLED=0 GOOS=linux GOARCH=arm64 &&
+  go build -mod=vendor -ldflags "-X bpm/commands.Version=$(cat ../version)" -o "$bin/bpm" ./cmd/bpm &&
+  go build -mod=vendor -o "$root/usr/libexec/bpm-symlink-watcher" ./cmd/bpm-symlink-watcher)
+# <binary URL> <checksum file URL> <binary's name in the checksum file> <destination>
+fetch() {
+  curl -fsSL --retry 3 -o "$4" "$1"
+  sha=$(curl -fsSL --retry 3 "$2" | awk -v f="$3" '$2 == f { print $1 }')
+  [ -n "$sha" ] && [ "$(sha256sum "$4" | cut -d' ' -f1)" = "$sha" ] || { echo "checksum mismatch: $1" >&2; exit 1; }
+  chmod 0755 "$4"
+}
+runc=$(sed -n 's|^runc/runc-\(.*\)\.tar\.xz:$|\1|p' config/blobs.yml)
+tini=$(sed -n 's|^tini/tini-\(.*\)\.tar\.gz:$|\1|p' config/blobs.yml)
+fetch "https://github.com/opencontainers/runc/releases/download/v$runc/runc.arm64" \
+  "https://github.com/opencontainers/runc/releases/download/v$runc/runc.sha256sum" runc.arm64 "$bin/runc"
+fetch "https://github.com/krallin/tini/releases/download/v$tini/tini-arm64" \
+  "https://github.com/krallin/tini/releases/download/v$tini/tini-arm64.sha256sum" tini-arm64 "$bin/tini"
+install -m 0644 src/bpm/cmd/bpm-symlink-watcher/bpm-symlink-watcher.service "$root/usr/lib/systemd/system/"
+install -m 0755 jobs/bpm/templates/bpm-wrapper "$root/usr/bin/bpm"
+chmod -R go-w "$root"
+tar --owner=0 --group=0 --numeric-owner -czf "/tmp/$bpm_tarball" -C "$root" usr
+(cd /tmp && sha256sum "$bpm_tarball" >"$bpm_tarball.sha256")
+scripts/check-system-install-tarball "/tmp/$bpm_tarball"
+cp "/tmp/$bpm_tarball" "/out/$bpm_tarball.part" && mv "/out/$bpm_tarball.part" "/out/$bpm_tarball"
+BPM
+fi
+awk -v f="$bpm_tarball" '$2 != f' "$bpm_assets/bpm.sha256" >"$bpm_assets/bpm.sha256.new"
+(cd "$bpm_assets" && sha256sum "$bpm_tarball") >>"$bpm_assets/bpm.sha256.new"
+mv "$bpm_assets/bpm.sha256.new" "$bpm_assets/bpm.sha256"
+
 echo "==> Fetching the ubuntu-resolute arm64 OS image"
 meta4=image-metalinks/ubuntu-resolute/ubuntu-resolute-arm64.meta4
 meta4_value() { sed -n "/<file name=\"ubuntu-resolute.tgz\">/,/<\/file>/s:.*<$1>\([^<]*\)<.*:\1:p" | head -n 1; }
@@ -90,7 +136,6 @@ echo "    OS image version $(meta4_value version <<<"$metalink"): $os_image"
 
 echo "==> Building the stemcell (log: $log_file)"
 rm -f "$tarball"
-marker=$(mktemp)
 set +e
 docker run --rm --privileged --user 1000:1000 -v "$repo:/opt/bosh" -v "$work_dir:/mnt/stemcells" \
   --workdir /opt/bosh "$image" /bin/bash --login -c "set -e
@@ -105,11 +150,12 @@ set -e
 [ -f "$tarball" ] || die "the build failed before the stemcell was packaged. See $log_file."
 [ "$rc" -eq 0 ] || echo "WARNING: the stemcell specs failed, which is expected for this prototype. See $log_file." >&2
 
-# The next build deletes the build area, so keep the kernel module list the build generated.
-generated=$(find "$work_dir" -name linux-generic-arm64.csv -newer "$marker" | head -n 1)
-rm -f "$marker"
-[ -z "$generated" ] || cp "$generated" "$repo/tmp/linux-generic-arm64.generated.csv"
-
 echo "==> Stemcell: $tarball"
-[ -z "$generated" ] || echo "    Generated kernel module list: $repo/tmp/linux-generic-arm64.generated.csv"
+# Each build starts by deleting the build area, so keep the kernel module list this one generated.
+# Look it up by path: the chroot in the build area has directories this user can't read.
+generated=$work_dir/azure/hyperv/ubuntu/work/work/linux-generic-arm64.csv
+if [ -f "$generated" ]; then
+  cp "$generated" "$repo/tmp/linux-generic-arm64.generated.csv"
+  echo "    Generated kernel module list: $repo/tmp/linux-generic-arm64.generated.csv"
+fi
 echo "    Next: bosh upload-stemcell $tarball"
