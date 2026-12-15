@@ -35,7 +35,10 @@ die() {
 
 [ "$(uname -m)" = aarch64 ] || die "run this on an arm64 Linux host."
 [ "$(id -u)" = 1000 ] || die "run this as uid 1000, which owns the builder image's gem home and /mnt/stemcells."
-docker info >/dev/null 2>&1 || die "can't reach the Docker daemon."
+docker info >/dev/null ||
+  die "can't reach the Docker daemon (see Docker's error above). If it isn't running, start it with" \
+    "'sudo systemctl enable --now docker'. If the error says 'permission denied', log out and back in" \
+    "so that your docker group membership takes effect."
 mkdir -p "$clis" "$work_dir"
 
 echo "==> Building the blobstore CLIs for linux/arm64"
