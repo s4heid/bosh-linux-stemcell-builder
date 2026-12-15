@@ -59,6 +59,11 @@ rm $chroot/etc/cloud/*.cfg
 rm $chroot/etc/cloud/cloud.cfg.d/*.cfg
 cp -f $dir/assets/etc/cloud-init/cloud.cfg $chroot/etc/cloud/cloud.cfg
 cp -f $dir/assets/etc/cloud-init/*-*.cfg $chroot/etc/cloud/cloud.cfg.d/
+# cloud-init's Hyper-V KVP telemetry writes to the pool files that hv_kvp_daemon creates. Without the
+# daemon, every report fails and cloud-init ends up "degraded".
+if [ "$install_kvp_daemon" != true ]; then
+  rm -f $chroot/etc/cloud/cloud.cfg.d/10-azure-kvp.cfg
+fi
 
 # Ensures that cloud-init waits until host keys have been regenerated.
 mkdir -p $chroot/etc/systemd/system/cloud-config.service.d

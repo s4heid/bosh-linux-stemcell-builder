@@ -76,6 +76,15 @@ describe "Azure Stemcell", stemcell_image: true do
       end
     end
 
+    # cloud-init's KVP telemetry needs the daemon's pool files.
+    describe file("/etc/cloud/cloud.cfg.d/10-azure-kvp.cfg") do
+      if Bosh::Stemcell::Arch.x86_64?
+        it { should be_file }
+      else
+        it { should_not be_file }
+      end
+    end
+
     describe "WALinuxAgent configuration" do
       describe file("/etc/waagent.conf") do
         it { should be_owned_by("root") }
